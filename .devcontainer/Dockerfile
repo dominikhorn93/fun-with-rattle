@@ -15,5 +15,5 @@ RUN curl -fsSL -o /usr/local/bin/bazel \
 USER vscode
 # Rattle's antt folder names the Rust toolchain, which rustup installs on first use.
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
- && mkdir -p /home/vscode/.cache/bazel
+ && mkdir -p /home/vscode/.cache/bazel /home/vscode/.cache/bazelisk
 ENV PATH=/home/vscode/.cargo/bin:$PATH

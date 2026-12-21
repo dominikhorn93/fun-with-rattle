@@ -11,7 +11,8 @@
     "storage": "64gb"
   },
   "mounts": [
-    "source=fun-with-rattle-bazel-cache,target=/home/vscode/.cache/bazel,type=volume"
+    "source=fun-with-rattle-bazel-cache,target=/home/vscode/.cache/bazel,type=volume",
+    "source=fun-with-rattle-bazelisk-cache,target=/home/vscode/.cache/bazelisk,type=volume"
   ],
   "postCreateCommand": "git submodule update --init",
   "remoteUser": "vscode"
