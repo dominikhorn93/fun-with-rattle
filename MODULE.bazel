@@ -1,0 +1,9 @@
+"""Experiments with Rattle. Rattle's repository is the submodule in third_party/rattle."""
+
+module(name = "fun_with_rattle")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "third_party/rattle/rattle",  # .bazelrc has this path too.
+)

@@ -1,0 +1,18 @@
+{
+  "name": "fun-with-rattle",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "options": ["--platform=linux/amd64"]
+  },
+  "runArgs": ["--platform=linux/amd64"],
+  "hostRequirements": {
+    "cpus": 12,
+    "memory": "32gb",
+    "storage": "64gb"
+  },
+  "mounts": [
+    "source=fun-with-rattle-bazel-cache,target=/home/vscode/.cache/bazel,type=volume"
+  ],
+  "postCreateCommand": "git submodule update --init",
+  "remoteUser": "vscode"
+}
