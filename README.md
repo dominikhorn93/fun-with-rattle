@@ -9,6 +9,7 @@ This repo is where we try out what Rattle can do: small programs, ideas and expe
 | Path | Contents |
 |---|---|
 | `hello/` | A first program in Rattle's Rust dialect |
+| `camunda_worker/` | [A Camunda 8 job worker](camunda_worker/README.md) over the REST API |
 | `third_party/rattle/` | Rattle's repository as a git submodule, pinned to one commit |
 | `.devcontainer/` | An x86-64 Linux container with Bazel, gcc and rustup |
 | `scripts/bootstrap-rattle.sh` | Builds Rattle's compiler from source |
