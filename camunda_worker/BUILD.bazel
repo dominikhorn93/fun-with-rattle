@@ -2,5 +2,8 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(
     name = "camunda_worker",
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//camunda",
+        "@rattle//library/std",
+    ],
 )

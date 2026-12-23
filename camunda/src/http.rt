@@ -1,0 +1,71 @@
+//! Just enough HTTP: a POST with a JSON body.
+
+#![dialect(Rust)]
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use crate::Error;
+
+pub struct Response {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Posts a JSON body to `path` at `address`, a `host:port`. Each call opens a new connection and sends HTTP/1.0, so
+/// that the answer has no chunks and ends when the server closes the connection.
+pub fn post_json(address: &str, path: &str, body: &str) -> Result<Response, Error> {
+    let mut stream = TcpStream::connect(address).map_err(|error| Error::Connection(format!("{address}: {error}")))?;
+    let request = format!(
+        "POST {path} HTTP/1.0\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Accept: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| Error::Connection(format!("sending to {address}: {error}")))?;
+
+    let mut bytes = Vec::new();
+    stream
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::Connection(format!("receiving from {address}: {error}")))?;
+    parse_response(bytes)
+}
+
+fn parse_response(bytes: Vec<u8>) -> Result<Response, Error> {
+    let text = String::from_utf8(bytes).map_err(|_| Error::Response("it isn't UTF-8".to_string()))?;
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| Error::Response("its header has no end".to_string()))?;
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| Error::Response("it has no status".to_string()))?;
+    Ok(Response { status, body: body.to_string() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_status_and_the_body() {
+        let answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"jobs\":[]}";
+        let response = parse_response(answer.to_string().into_bytes()).unwrap();
+        assert!(response.status == 200);
+        assert!(response.body == "{\"jobs\":[]}");
+    }
+
+    #[test]
+    fn reads_an_empty_body() {
+        let response = parse_response("HTTP/1.1 204 No Content\r\n\r\n".to_string().into_bytes()).unwrap();
+        assert!(response.status == 204 && response.body.is_empty());
+    }
+
+    #[test]
+    fn refuses_a_cut_answer() {
+        assert!(parse_response("HTTP/1.1 200 OK\r\nContent-Ty".to_string().into_bytes()).is_err());
+        assert!(parse_response("garbage\r\n\r\n".to_string().into_bytes()).is_err());
+    }
+}

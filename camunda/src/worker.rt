@@ -1,0 +1,105 @@
+//! A job worker: it activates jobs of one type, hands each to a function, and reports what that returns.
+
+#![dialect(Rust)]
+
+use std::thread;
+use std::time::Duration;
+
+use crate::client::{ActivateJobs, Client, Job, Variables};
+use crate::Error;
+
+/// How a handler says that a job didn't work out.
+#[derive(Clone, Debug)]
+pub enum JobError {
+    /// Fails the job with one retry less. The cluster activates it again after `retry_back_off` while it has retries
+    /// left, and raises an incident when it has none.
+    Fail { message: String, retry_back_off: Duration },
+    /// Throws a BPMN error, which an error event with the same code catches. Without such an event, the cluster
+    /// raises an incident.
+    Bpmn { code: String, message: String },
+}
+
+impl JobError {
+    /// Fails the job, so that the cluster tries it again at once while it has retries left.
+    pub fn fail(message: &str) -> JobError {
+        JobError::Fail { message: message.to_string(), retry_back_off: Duration::from_secs(0) }
+    }
+
+    /// Throws a BPMN error with the code.
+    pub fn bpmn(code: &str, message: &str) -> JobError {
+        JobError::Bpmn { code: code.to_string(), message: message.to_string() }
+    }
+}
+
+/// Handles the jobs of one type. `new` gives the defaults of `ActivateJobs::new`, which its other methods change.
+pub struct JobWorker {
+    client: Client,
+    request: ActivateJobs,
+}
+
+impl JobWorker {
+    pub fn new(client: Client, job_type: &str) -> JobWorker {
+        JobWorker { client, request: ActivateJobs::new(job_type) }
+    }
+
+    pub fn name(mut self, name: &str) -> JobWorker {
+        self.request.worker = name.to_string();
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> JobWorker {
+        self.request.timeout = timeout;
+        self
+    }
+
+    pub fn max_jobs(mut self, max_jobs: u32) -> JobWorker {
+        self.request.max_jobs = max_jobs;
+        self
+    }
+
+    pub fn request_timeout(mut self, request_timeout: Duration) -> JobWorker {
+        self.request.request_timeout = request_timeout;
+        self
+    }
+
+    pub fn fetch_variables(mut self, names: &[&str]) -> JobWorker {
+        self.request.fetch_variables = names.iter().map(|name| name.to_string()).collect();
+        self
+    }
+
+    pub fn with_lease(mut self) -> JobWorker {
+        self.request.with_lease = true;
+        self
+    }
+
+    /// Handles jobs one at a time, for as long as the process runs. After an activation fails, it waits two seconds
+    /// and tries again.
+    pub fn run<F: FnMut(&Job) -> Result<Variables, JobError>>(&self, mut handler: F) {
+        loop {
+            if let Err(error) = self.poll(&mut handler) {
+                eprintln!("activating jobs of type {} failed: {error}", self.request.job_type);
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+
+    /// Activates jobs once, handles each, and returns how many there were. A job whose result the cluster didn't
+    /// take is only printed, since the cluster hands it out again after its timeout.
+    pub fn poll<F: FnMut(&Job) -> Result<Variables, JobError>>(&self, handler: &mut F) -> Result<usize, Error> {
+        let jobs = self.client.activate_jobs(&self.request)?;
+        for job in &jobs {
+            let reported = match handler(job) {
+                Ok(variables) => self.client.complete_job(job, variables),
+                Err(JobError::Fail { message, retry_back_off }) => {
+                    let retries = if job.retries > 0 { job.retries - 1 } else { 0 };
+                    self.client.fail_job(job, retries, &message, retry_back_off)
+                }
+                Err(JobError::Bpmn { code, message }) => self.client.throw_error(job, &code, &message),
+            };
+            if let Err(error) = reported {
+                eprintln!("reporting job {} of type {} failed: {error}", job.key, job.job_type);
+            }
+        }
+        Ok(jobs.len())
+    }
+}

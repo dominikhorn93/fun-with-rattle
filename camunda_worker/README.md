@@ -2,7 +2,7 @@
 
 This worker handles jobs of the type `rattle-hello`. It reads the variable `name` and completes the job with `greeting = "Hello, <name>, from Rattle!"`. The process in `process/rattle-hello.bpmn` has one service task of that type.
 
-It uses the REST API of a Camunda 8 cluster, since gRPC would need HTTP/2 and protobuf libraries that Rattle doesn't have. Rattle's library has TCP but no TLS, so the worker speaks plain HTTP/1.0 and needs a cluster without HTTPS and without authentication, such as a local one. JSON is parsed by hand in `src/json.rt`, since Rattle has no crates.
+It uses [the library in `camunda/`](../camunda/README.md), which talks to the REST API of a Camunda 8 cluster in plain HTTP. So it needs a cluster without HTTPS and without authentication, such as a local one.
 
 Rattle proves the worker memory safe. It doesn't prove that it speaks HTTP correctly.
 
@@ -42,9 +42,7 @@ The answer has `"greeting":"Hello, Rattle, from Rattle!"` in its variables, and 
 
 ## How it works
 
-The worker loops over two calls:
+`src/main.rt` hands the function `greet` to a `JobWorker` for the type `rattle-hello`, which fetches only the variable `name`. The worker loops over two calls of the REST API:
 
-- `POST /v2/jobs/activation` activates up to one job, waiting up to 20 seconds for one.
-- `POST /v2/jobs/{jobKey}/completion` completes it with the greeting, and with the job's `jobLeaseToken` when it has one.
-
-Each call opens a new connection and sends HTTP/1.0, so the answer has no chunks and ends when the server closes the connection.
+- `POST /v2/jobs/activation` activates up to 8 jobs, waiting up to 20 seconds for one.
+- `POST /v2/jobs/{jobKey}/completion` completes each with the variables that `greet` returns.

@@ -1,6 +1,6 @@
 # fun-with-rattle
 
-Small experiments in Rattle. Each program is a Bazel package at the top level, like `hello/`.
+Small experiments in Rattle. Each program or library is a Bazel package at the top level, like `hello/` or `camunda/`.
 
 - Rattle's repository is the submodule in `third_party/rattle`. Paths in the `rattle` and `antt` skills start there, so `rattle/docs/GUIDE.md` is `third_party/rattle/rattle/docs/GUIDE.md`.
 - Never edit `third_party/rattle`.

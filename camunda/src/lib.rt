@@ -1,0 +1,19 @@
+//! A small client for the REST API of a Camunda 8 cluster, with a job worker on top of it.
+//!
+//! It speaks plain HTTP/1.0 over `std::net::TcpStream`, since Rattle's library has no TLS. So it works only with a
+//! cluster that has neither HTTPS nor authentication, such as a local one. JSON goes through the small parser and
+//! writer in `json`, since Rattle has no crates.
+
+#![dialect(Rust)]
+
+pub mod http;
+pub mod json;
+
+mod client;
+mod error;
+mod worker;
+
+pub use client::{ActivateJobs, Client, Job, Variables};
+pub use error::Error;
+pub use json::Json;
+pub use worker::{JobError, JobWorker};

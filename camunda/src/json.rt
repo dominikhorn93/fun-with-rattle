@@ -1,7 +1,10 @@
-//! Just enough JSON: a parser into a tree, and quoting for strings.
+//! Just enough JSON: a parser into a tree, and a writer back to text.
 
 #![dialect(Rust)]
 
+/// A JSON value. A number keeps its text, so that it passes through unchanged, and an object keeps its fields in
+/// order.
+#[derive(Clone, Debug)]
 pub enum Json {
     Null,
     Bool(bool),
@@ -27,11 +30,107 @@ impl Json {
         }
     }
 
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The value of a number that is an integer.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Number(text) => text.parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
     pub fn as_array(&self) -> Option<&Vec<Json>> {
         match self {
             Json::Array(items) => Some(items),
             _ => None,
         }
+    }
+
+    /// The value as JSON text, with no spaces.
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(true) => out.push_str("true"),
+            Json::Bool(false) => out.push_str("false"),
+            Json::Number(text) => out.push_str(text),
+            Json::Str(text) => out.push_str(&quote(text)),
+            Json::Array(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    item.write(out);
+                }
+                out.push(']');
+            }
+            Json::Object(fields) => {
+                out.push('{');
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&quote(name));
+                    out.push(':');
+                    value.write(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+impl From<&str> for Json {
+    fn from(text: &str) -> Json {
+        Json::Str(text.to_string())
+    }
+}
+
+impl From<String> for Json {
+    fn from(text: String) -> Json {
+        Json::Str(text)
+    }
+}
+
+impl From<bool> for Json {
+    fn from(value: bool) -> Json {
+        Json::Bool(value)
+    }
+}
+
+impl From<i32> for Json {
+    fn from(value: i32) -> Json {
+        Json::Number(value.to_string())
+    }
+}
+
+impl From<i64> for Json {
+    fn from(value: i64) -> Json {
+        Json::Number(value.to_string())
+    }
+}
+
+impl From<u32> for Json {
+    fn from(value: u32) -> Json {
+        Json::Number(value.to_string())
+    }
+}
+
+impl From<u64> for Json {
+    fn from(value: u64) -> Json {
+        Json::Number(value.to_string())
     }
 }
 
@@ -103,7 +202,7 @@ impl Parser {
             Some('t') => self.word("true", Json::Bool(true)),
             Some('f') => self.word("false", Json::Bool(false)),
             Some('n') => self.word("null", Json::Null),
-            Some(c) if c == '-' || c.is_ascii_digit() => Ok(self.number()),
+            Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
             found => Err(format!("unexpected {found:?} at {}", self.at)),
         }
     }
@@ -115,17 +214,55 @@ impl Parser {
         Ok(value)
     }
 
-    /// Keeps a number as its text, since a worker only passes numbers on.
-    fn number(&mut self) -> Json {
+    /// Reads a number by JSON's grammar, and keeps its text, since a worker mostly passes numbers on.
+    fn number(&mut self) -> Result<Json, String> {
         let mut text = String::new();
-        while let Some(c) = self.peek() {
-            if !(c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) {
-                break;
-            }
-            text.push(c);
-            self.at += 1;
+        if self.peek() == Some('-') {
+            self.take(&mut text);
         }
-        Json::Number(text)
+        match self.peek() {
+            Some('0') => self.take(&mut text),
+            Some(c) if c.is_ascii_digit() => {
+                self.digits(&mut text);
+            }
+            found => return Err(format!("expected a digit at {}, found {found:?}", self.at)),
+        }
+        if self.peek() == Some('.') {
+            self.take(&mut text);
+            self.required_digits(&mut text)?;
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.take(&mut text);
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.take(&mut text);
+            }
+            self.required_digits(&mut text)?;
+        }
+        Ok(Json::Number(text))
+    }
+
+    /// Moves the next character to `text`.
+    fn take(&mut self, text: &mut String) {
+        if let Some(c) = self.next() {
+            text.push(c);
+        }
+    }
+
+    /// Moves the digits that come next to `text`, and counts them.
+    fn digits(&mut self, text: &mut String) -> usize {
+        let mut count = 0;
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            self.take(text);
+            count += 1;
+        }
+        count
+    }
+
+    fn required_digits(&mut self, text: &mut String) -> Result<(), String> {
+        if self.digits(text) == 0 {
+            return Err(format!("expected a digit at {}", self.at));
+        }
+        Ok(())
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -216,5 +353,52 @@ impl Parser {
                 found => return Err(format!("expected ',' or '}}' at {}, found {found:?}", self.at)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_nested_values() {
+        let value = parse(" {\"a\": [1, -2.5e3, true, null], \"b\": {\"c\": \"d\"}} ").unwrap();
+        assert!(value.get("a").and_then(Json::as_array).map(|items| items.len()) == Some(4));
+        assert!(value.get("b").and_then(|b| b.get("c")).and_then(Json::as_str) == Some("d"));
+        assert!(value.get("missing").is_none());
+    }
+
+    #[test]
+    fn reads_numbers_by_the_grammar() {
+        assert!(parse("-12").unwrap().as_i64() == Some(-12));
+        assert!(parse("0.5E+2").unwrap().to_json() == "0.5E+2");
+        assert!(parse("2251799813685983").unwrap().as_i64() == Some(2251799813685983));
+        for broken in ["-", "1.", "1e", "01", "1-2", ".5", "+1"] {
+            assert!(parse(broken).is_err());
+        }
+    }
+
+    #[test]
+    fn decodes_escapes() {
+        let value = parse("\"a\\\"b\\\\c\\n\\u00fc\\ud83d\\ude80\\/\"").unwrap();
+        assert!(value.as_str() == Some("a\"b\\c\nü🚀/"));
+    }
+
+    #[test]
+    fn writes_what_it_parses() {
+        let value = parse("{ \"name\" : \"J\\u00fcrgen \\\"JJ\\\"\", \"n\" : [1, 2.5], \"ok\" : false, \"none\" : null }").unwrap();
+        assert!(value.to_json() == "{\"name\":\"Jürgen \\\"JJ\\\"\",\"n\":[1,2.5],\"ok\":false,\"none\":null}");
+    }
+
+    #[test]
+    fn refuses_broken_json() {
+        for broken in ["", "{\"a\":}", "[1,2", "\"open", "1 2", "{\"a\" 1}", "tru", "[1,]", "\"\\x\""] {
+            assert!(parse(broken).is_err());
+        }
+    }
+
+    #[test]
+    fn quotes_control_characters() {
+        assert!(quote("a\u{1}b\t\r") == "\"a\\u0001b\\t\\r\"");
     }
 }

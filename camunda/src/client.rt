@@ -1,0 +1,282 @@
+//! The calls of the cluster's REST API that a job worker needs.
+
+#![dialect(Rust)]
+
+use std::time::Duration;
+
+use crate::http;
+use crate::json::{self, Json};
+use crate::Error;
+
+/// The REST API of a cluster at a `host:port`, such as `localhost:8080`.
+#[derive(Clone)]
+pub struct Client {
+    address: String,
+}
+
+/// A job that the cluster handed to this worker.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub key: String,
+    pub job_type: String,
+    /// The retries that the job has left.
+    pub retries: u32,
+    pub process_instance_key: String,
+    pub process_definition_id: String,
+    pub element_id: String,
+    /// An object of the variables that the activation fetched.
+    pub variables: Json,
+    /// An object of the task's headers from the model.
+    pub custom_headers: Json,
+    /// The token of a job that was activated with a lease. Every call about the job sends it.
+    pub lease_token: Option<String>,
+}
+
+/// The variables to complete a job with, in the order they were set.
+#[derive(Clone, Debug)]
+pub struct Variables {
+    fields: Vec<(String, Json)>,
+}
+
+/// What an activation asks for. `ActivateJobs::new` gives the defaults.
+#[derive(Clone)]
+pub struct ActivateJobs {
+    pub job_type: String,
+    /// The worker's name, which the cluster shows and logs.
+    pub worker: String,
+    /// How long an activated job stays this worker's, before the cluster may hand it to another.
+    pub timeout: Duration,
+    pub max_jobs: u32,
+    /// How long an activation waits for a job, if there is none yet.
+    pub request_timeout: Duration,
+    /// The variables to fetch. With none, the activation fetches all that the job can see.
+    pub fetch_variables: Vec<String>,
+    /// Whether to activate jobs with a lease, so that the cluster refuses a call about a job that has meanwhile
+    /// gone to another worker.
+    pub with_lease: bool,
+}
+
+impl Client {
+    pub fn new(address: &str) -> Client {
+        Client { address: address.to_string() }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Activates jobs, and waits up to the request's `request_timeout` for at least one.
+    pub fn activate_jobs(&self, request: &ActivateJobs) -> Result<Vec<Job>, Error> {
+        let answer = self.post("/v2/jobs/activation", &request.to_json(), 200)?;
+        parse_jobs(&answer)
+    }
+
+    pub fn complete_job(&self, job: &Job, variables: Variables) -> Result<(), Error> {
+        self.command(job, "completion", vec![field("variables", variables.into_json())])
+    }
+
+    /// Fails the job and leaves it `retries`. The cluster activates it again after `retry_back_off` while it has
+    /// retries left, and raises an incident when it has none.
+    pub fn fail_job(&self, job: &Job, retries: u32, message: &str, retry_back_off: Duration) -> Result<(), Error> {
+        let fields = vec![
+            field("retries", retries),
+            field("errorMessage", message),
+            field("retryBackOff", millis(retry_back_off)),
+        ];
+        self.command(job, "failure", fields)
+    }
+
+    /// Throws a BPMN error, which an error event with the same code catches. Without such an event, the cluster
+    /// raises an incident.
+    pub fn throw_error(&self, job: &Job, code: &str, message: &str) -> Result<(), Error> {
+        self.command(job, "error", vec![field("errorCode", code), field("errorMessage", message)])
+    }
+
+    /// Sends a call about a job, with the job's lease token if it has one. The cluster answers it with no content.
+    fn command(&self, job: &Job, name: &str, mut fields: Vec<(String, Json)>) -> Result<(), Error> {
+        if let Some(token) = &job.lease_token {
+            fields.push(field("jobLeaseToken", token.as_str()));
+        }
+        let path = format!("/v2/jobs/{}/{name}", job.key);
+        self.post(&path, &Json::Object(fields).to_json(), 204)?;
+        Ok(())
+    }
+
+    fn post(&self, path: &str, body: &str, expected: u16) -> Result<String, Error> {
+        let response = http::post_json(&self.address, path, body)?;
+        if response.status != expected {
+            return Err(Error::Status { status: response.status, body: response.body });
+        }
+        Ok(response.body)
+    }
+}
+
+impl Job {
+    /// A variable that the activation fetched.
+    pub fn variable(&self, name: &str) -> Option<&Json> {
+        self.variables.get(name)
+    }
+
+    /// A header of the task from the model.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.custom_headers.get(name).and_then(Json::as_str)
+    }
+
+    fn from_json(item: &Json) -> Result<Job, Error> {
+        let retries = item.get("retries").and_then(Json::as_i64).ok_or_else(|| missing("retries"))?;
+        Ok(Job {
+            key: text(item, "jobKey")?,
+            job_type: text(item, "type")?,
+            retries: retries as u32,
+            process_instance_key: text(item, "processInstanceKey")?,
+            process_definition_id: text(item, "processDefinitionId")?,
+            element_id: text(item, "elementId")?,
+            variables: item.get("variables").cloned().unwrap_or(Json::Object(Vec::new())),
+            custom_headers: item.get("customHeaders").cloned().unwrap_or(Json::Object(Vec::new())),
+            lease_token: item.get("jobLeaseToken").and_then(Json::as_str).map(|token| token.to_string()),
+        })
+    }
+}
+
+impl Variables {
+    pub fn new() -> Variables {
+        Variables { fields: Vec::new() }
+    }
+
+    /// Sets a variable, in place of one with the same name.
+    pub fn set<V: Into<Json>>(mut self, name: &str, value: V) -> Variables {
+        self.insert(name, value);
+        self
+    }
+
+    /// Like `set`, for variables that are built up in a loop.
+    pub fn insert<V: Into<Json>>(&mut self, name: &str, value: V) {
+        let value = value.into();
+        match self.fields.iter().position(|(field, _)| field == name) {
+            Some(index) => self.fields[index].1 = value,
+            None => self.fields.push((name.to_string(), value)),
+        }
+    }
+
+    /// The variables as a JSON object.
+    pub fn into_json(self) -> Json {
+        Json::Object(self.fields)
+    }
+}
+
+impl ActivateJobs {
+    /// Asks for up to 8 jobs of the type, keeps each for 5 minutes, and waits up to 20 seconds for one.
+    pub fn new(job_type: &str) -> ActivateJobs {
+        ActivateJobs {
+            job_type: job_type.to_string(),
+            worker: "rattle".to_string(),
+            timeout: Duration::from_secs(300),
+            max_jobs: 8,
+            request_timeout: Duration::from_secs(20),
+            fetch_variables: Vec::new(),
+            with_lease: false,
+        }
+    }
+
+    fn to_json(&self) -> String {
+        let mut fields = vec![
+            field("type", self.job_type.as_str()),
+            field("worker", self.worker.as_str()),
+            field("timeout", millis(self.timeout)),
+            field("maxJobsToActivate", self.max_jobs),
+            field("requestTimeout", millis(self.request_timeout)),
+        ];
+        if !self.fetch_variables.is_empty() {
+            let names = self.fetch_variables.iter().map(|name| Json::from(name.as_str())).collect();
+            fields.push(field("fetchVariable", Json::Array(names)));
+        }
+        if self.with_lease {
+            fields.push(field("withLease", true));
+        }
+        Json::Object(fields).to_json()
+    }
+}
+
+fn parse_jobs(answer: &str) -> Result<Vec<Job>, Error> {
+    let root = json::parse(answer).map_err(|message| Error::Response(message))?;
+    let items = root.get("jobs").and_then(Json::as_array).ok_or_else(|| Error::Response("it has no jobs".to_string()))?;
+    let mut jobs = Vec::new();
+    for item in items {
+        jobs.push(Job::from_json(item)?);
+    }
+    Ok(jobs)
+}
+
+fn field<V: Into<Json>>(name: &str, value: V) -> (String, Json) {
+    (name.to_string(), value.into())
+}
+
+fn text(item: &Json, name: &str) -> Result<String, Error> {
+    item.get(name).and_then(Json::as_str).map(|value| value.to_string()).ok_or_else(|| missing(name))
+}
+
+fn missing(name: &str) -> Error {
+    Error::Response(format!("a job has no {name}"))
+}
+
+fn millis(duration: Duration) -> u64 {
+    duration.as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_for_the_variables_it_fetches() {
+        let mut request = ActivateJobs::new("greet");
+        request.fetch_variables = vec!["name".to_string()];
+        request.with_lease = true;
+        let expected = "{\"type\":\"greet\",\"worker\":\"rattle\",\"timeout\":300000,\"maxJobsToActivate\":8,\
+                        \"requestTimeout\":20000,\"fetchVariable\":[\"name\"],\"withLease\":true}";
+        assert!(request.to_json() == expected);
+    }
+
+    #[test]
+    fn fetches_every_variable_by_default() {
+        assert!(!ActivateJobs::new("greet").to_json().contains("fetchVariable"));
+    }
+
+    #[test]
+    fn reads_activated_jobs() {
+        let answer = "{\"jobs\":[{\"type\":\"greet\",\"processDefinitionId\":\"hello\",\"elementId\":\"task\",\
+                      \"customHeaders\":{\"tone\":\"warm\"},\"retries\":3,\"variables\":{\"name\":\"Probe\"},\
+                      \"jobKey\":\"22\",\"processInstanceKey\":\"11\",\"jobLeaseToken\":null}]}";
+        let jobs = parse_jobs(answer).unwrap();
+        assert!(jobs.len() == 1);
+        let job = &jobs[0];
+        assert!(job.key == "22" && job.job_type == "greet" && job.retries == 3);
+        assert!(job.process_instance_key == "11" && job.element_id == "task");
+        assert!(job.lease_token.is_none());
+        assert!(job.variable("name").and_then(Json::as_str) == Some("Probe"));
+        assert!(job.header("tone") == Some("warm"));
+    }
+
+    #[test]
+    fn keeps_a_lease_token() {
+        let answer = "{\"jobs\":[{\"type\":\"t\",\"processDefinitionId\":\"p\",\"elementId\":\"e\",\"retries\":1,\
+                      \"jobKey\":\"1\",\"processInstanceKey\":\"2\",\"jobLeaseToken\":\"lease\"}]}";
+        let jobs = parse_jobs(answer).unwrap();
+        assert!(jobs[0].lease_token == Some("lease".to_string()));
+        assert!(jobs[0].variable("name").is_none());
+    }
+
+    #[test]
+    fn refuses_a_job_without_a_key() {
+        let answer = "{\"jobs\":[{\"type\":\"t\",\"processDefinitionId\":\"p\",\"elementId\":\"e\",\"retries\":1,\
+                      \"processInstanceKey\":\"2\"}]}";
+        assert!(parse_jobs(answer).is_err());
+        assert!(parse_jobs("{}").is_err());
+    }
+
+    #[test]
+    fn replaces_a_variable_of_the_same_name() {
+        let variables = Variables::new().set("a", 1).set("b", true).set("a", "x");
+        assert!(variables.into_json().to_json() == "{\"a\":\"x\",\"b\":true}");
+    }
+}

@@ -9,13 +9,14 @@ This repo is where we try out what Rattle can do: small programs, ideas and expe
 | Path | Contents |
 |---|---|
 | `hello/` | A first program in Rattle's Rust dialect |
-| `camunda_worker/` | [A Camunda 8 job worker](camunda_worker/README.md) over the REST API |
+| `camunda/` | [A library for Camunda 8 job workers](camunda/README.md), over the REST API |
+| `camunda_worker/` | [A Camunda 8 job worker](camunda_worker/README.md) that uses it |
 | `third_party/rattle/` | Rattle's repository as a git submodule, pinned to one commit |
 | `.devcontainer/` | An x86-64 Linux container with Bazel, gcc and rustup |
 | `scripts/bootstrap-rattle.sh` | Builds Rattle's compiler from source |
 | `.claude/skills/` | The `rattle` and `antt` skills from Rattle's repository, for Claude |
 
-Each program is a Bazel package with a `BUILD.bazel` and its code in `src/main.rt`, as in [Rattle's guide](third_party/rattle/rattle/docs/GUIDE.md).
+Each program is a Bazel package with a `BUILD.bazel` and its code in `src/main.rt`, as in [Rattle's guide](third_party/rattle/rattle/docs/GUIDE.md). A library has its code in `src/lib.rt` instead, as `camunda/` does.
 
 ## Setup
 

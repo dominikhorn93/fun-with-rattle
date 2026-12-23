@@ -1,0 +1,25 @@
+//! What can go wrong in a call to the cluster.
+
+#![dialect(Rust)]
+
+use std::fmt;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The cluster couldn't be reached, or the connection broke.
+    Connection(String),
+    /// The cluster answered with another status than the call expects.
+    Status { status: u16, body: String },
+    /// The answer isn't what the API describes.
+    Response(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Connection(message) => write!(f, "connection: {message}"),
+            Error::Status { status, body } => write!(f, "status {status}: {body}"),
+            Error::Response(message) => write!(f, "unexpected answer: {message}"),
+        }
+    }
+}
